@@ -4941,10 +4941,17 @@ impl HostState {
 
     pub fn settings_form_get(&self, params: &Value) -> Result<Value, String> {
         let id = req_config_id(params)?;
-        let root = if id == "dataLocation" {
-            let location = self.inner.lock().data_location.clone();
-            location.override_path()?.map(|p| p.display().to_string()).unwrap_or_default()
-        } else { String::new() };
+        let root = match id.as_str() {
+            "dataLocation" => {
+                let location = self.inner.lock().data_location.clone();
+                location.override_path()?.map(|p| p.display().to_string()).unwrap_or_default()
+            }
+            // Agent switches and the MCP snippet live in the real data root;
+            // an empty path would read a relative agent-settings.json and make
+            // every switch look off right after saving.
+            "agent" => self.inner.lock().paths.data_root.display().to_string(),
+            _ => String::new(),
+        };
         let inner = self.inner.lock();
         Ok(settings_form::build_form(
             &id,
