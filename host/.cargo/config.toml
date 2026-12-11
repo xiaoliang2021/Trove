@@ -1,0 +1,3 @@
+# 编译产物统一放到 D 盘，避免占用 C 盘
+[build]
+target-dir = "D:/CargoTarget/eaclip-host"
