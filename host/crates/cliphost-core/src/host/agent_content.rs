@@ -204,6 +204,96 @@ impl HostState {
         Ok(verb_ok(json!({ "created": write.created, "task": write.record })))
     }
 
+    /// Create a task filed into `list`. The list definition is created when the
+    /// agent names a list that does not exist yet, so the task never disappears
+    /// from the sidebar.
+    pub fn task_create_in_list(
+        &self,
+        mut draft: TaskDraft,
+        list: Option<&str>,
+    ) -> Result<Value, String> {
+        if let Some(list) = list.map(str::trim).filter(|list| !list.is_empty()) {
+            crate::task_lists::create(&self.data_root(), list, None)?;
+            let mut extra = draft
+                .extra_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .unwrap_or_else(|| json!({}));
+            if let Some(object) = extra.as_object_mut() {
+                object.insert("list".into(), json!(list));
+            }
+            draft.extra_json = Some(extra.to_string());
+        }
+        self.task_create(draft)
+    }
+
+    // ---- task lists (Configs/TaskLists.json) -----------------------------
+
+    pub fn task_list_defs(&self) -> Result<Value, String> {
+        let items = crate::task_lists::load(&self.data_root());
+        Ok(verb_ok(json!({ "items": items })))
+    }
+
+    pub fn task_list_create(&self, name: &str, icon: Option<&str>) -> Result<Value, String> {
+        let (list, created) = crate::task_lists::create(&self.data_root(), name, icon)?;
+        Ok(verb_ok(json!({ "created": created, "list": list })))
+    }
+
+    /// Delete a list and detach its tasks back to the inbox, mirroring the UI.
+    pub fn task_list_delete(&self, name: &str) -> Result<Value, String> {
+        if !crate::task_lists::delete(&self.data_root(), name)? {
+            return Err(format!("NOT_FOUND: list {name}"));
+        }
+        let moved = self.clear_task_list_tag(name)?;
+        Ok(verb_ok(json!({ "deleted": true, "movedToInbox": moved })))
+    }
+
+    fn clear_task_list_tag(&self, name: &str) -> Result<usize, String> {
+        let store = self.store();
+        let db = store.lock();
+        let affected: Vec<(String, String)> = {
+            let mut statement = db
+                .connection()
+                .prepare(
+                    "SELECT id, revision, extra_json FROM task_item \
+                     WHERE deleted_at IS NULL AND extra_json IS NOT NULL",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            let mut affected = Vec::new();
+            for row in rows {
+                let (id, revision, extra) = row.map_err(|e| e.to_string())?;
+                if task_list_name_of(&extra).as_deref() == Some(name) {
+                    affected.push((id, revision));
+                }
+            }
+            affected
+        };
+        let mut updated = Vec::new();
+        for (id, revision) in affected {
+            let patch = TaskPatch {
+                extra_json: Some("{}".into()),
+                ..TaskPatch::default()
+            };
+            if let Ok(record) = db.update_task(&id, &revision, &patch) {
+                updated.push(record);
+            }
+        }
+        drop(db);
+        if !updated.is_empty() {
+            self.emit_task_changed(updated.iter().collect(), Vec::new());
+        }
+        Ok(updated.len())
+    }
+
     pub fn task_get(&self, id: &str) -> Result<Value, String> {
         let record = self
             .store()
@@ -338,10 +428,19 @@ impl HostState {
     ) -> Result<Value, String> {
         let mut draft = self.task_draft_from_clip(clip_id)?;
         if let Some(list) = list.map(str::trim).filter(|list| !list.is_empty()) {
+            crate::task_lists::create(&self.data_root(), list, None)?;
             draft.extra_json = Some(json!({ "list": list }).to_string());
             draft.dedupe_key = Some(format!("clip:{clip_id}:list:{list}"));
         }
         self.task_create(draft)
+    }
+
+    /// Insert agent-supplied text into clipboard history. Routed through the
+    /// same burst insert as the manual "add text" action so history refreshes,
+    /// dedupe and cleanup all behave identically.
+    pub fn agent_clipboard_add(&self, text: &str) -> Result<Value, String> {
+        let created = self.add_text(&json!({ "text": text }))?;
+        Ok(verb_ok(created))
     }
 
     fn task_draft_from_clip(&self, clip_id: &str) -> Result<TaskDraft, String> {
@@ -691,6 +790,15 @@ fn clip_text(clip: &ClipRecord) -> String {
         })
         .or_else(|| clip.title.clone())
         .unwrap_or_default()
+}
+
+/// Read the `list` tag a task carries in `extra_json`.
+fn task_list_name_of(raw: &str) -> Option<String> {
+    serde_json::from_str::<Value>(raw)
+        .ok()?
+        .get("list")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn derived_title(text: &str) -> String {

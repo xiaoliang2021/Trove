@@ -29,6 +29,9 @@ pub const AGENT_METHODS: &[&str] = &[
     "memo.update",
     "memo.delete",
     "task.list",
+    "taskList.list",
+    "taskList.create",
+    "taskList.delete",
     "task.get",
     "task.due",
     "task.create",
@@ -42,6 +45,7 @@ pub const AGENT_METHODS: &[&str] = &[
     "content.undo",
     "agent.clipboard.search",
     "agent.clipboard.get",
+    "agent.clipboard.add",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,11 +72,12 @@ pub fn is_agent_only_method(method: &str) -> bool {
 pub fn required_capability(method: &str) -> Option<AgentCapability> {
     match method {
         "host.ping" | "search.unified" | "memo.list" | "memo.get" | "task.list" | "task.get"
-        | "task.due" => Some(AgentCapability::Read),
+        | "task.due" | "taskList.list" => Some(AgentCapability::Read),
         "agent.clipboard.search" | "agent.clipboard.get" => Some(AgentCapability::ClipboardRead),
         "memo.create" | "memo.update" | "task.create" | "task.update" | "task.snooze"
-        | "task.complete" | "task.reopen" | "content.undo" => Some(AgentCapability::Write),
-        "memo.delete" | "task.delete" => Some(AgentCapability::Delete),
+        | "task.complete" | "task.reopen" | "content.undo" | "taskList.create"
+        | "agent.clipboard.add" => Some(AgentCapability::Write),
+        "memo.delete" | "task.delete" | "taskList.delete" => Some(AgentCapability::Delete),
         "clip.toMemo" | "clip.toTask" => Some(AgentCapability::ClipboardTransfer),
         _ => None,
     }
@@ -259,11 +264,19 @@ pub fn apply_form_values(root: &Path, values: &Value) -> Result<AgentSettings, S
 }
 
 /// `mcp.json` snippet the settings page can copy. The token never appears here.
+/// The command is absolute so clients that do not inherit `PATH` (Claude
+/// Desktop, Cursor, Trae and most IDEs) can still launch the server.
 pub fn mcp_json_snippet(root: &Path) -> String {
+    let command = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("cliphost-mcp.exe")))
+        .filter(|path| path.exists())
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "cliphost-mcp.exe".into());
     let body = serde_json::json!({
         "mcpServers": {
-            "cliphost": {
-                "command": "cliphost-mcp.exe",
+            "trove": {
+                "command": command,
                 "args": ["--data-root", root.display().to_string()]
             }
         }

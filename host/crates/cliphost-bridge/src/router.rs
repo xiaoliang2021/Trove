@@ -255,7 +255,13 @@ fn dispatch(state: &HostState, method: &str, params: &Value) -> Result<Value, St
         HostBridgeMethods::TASK_CREATE => {
             let draft: TaskDraft = serde_json::from_value(params.clone())
                 .map_err(|error| format!("BAD_REQUEST: invalid task draft: {error}"))?;
-            state.task_create(draft)
+            let list = params
+                .get("list")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|list| !list.is_empty())
+                .map(str::to_string);
+            state.task_create_in_list(draft, list.as_deref())
         }
         HostBridgeMethods::TASK_UPDATE => {
             let id = required_str(params, &["id", "taskId"])?;
@@ -288,8 +294,20 @@ fn dispatch(state: &HostState, method: &str, params: &Value) -> Result<Value, St
         HostBridgeMethods::CONTENT_UNDO => {
             state.content_undo(&required_str(params, &["undoToken", "token"])?)
         }
+        HostBridgeMethods::TASK_LIST_DEFS => state.task_list_defs(),
+        HostBridgeMethods::TASK_LIST_CREATE => state.task_list_create(
+            &required_str(params, &["name"])?,
+            params.get("icon").and_then(Value::as_str),
+        ),
+        HostBridgeMethods::TASK_LIST_DELETE => {
+            require_confirm(params)?;
+            state.task_list_delete(&required_str(params, &["name"])?)
+        }
         HostBridgeMethods::AGENT_CLIPBOARD_SEARCH => state.agent_clipboard_search(params),
         HostBridgeMethods::AGENT_CLIPBOARD_GET => state.agent_clipboard_get(params),
+        HostBridgeMethods::AGENT_CLIPBOARD_ADD => {
+            state.agent_clipboard_add(&required_str(params, &["text", "body"])?)
+        }
         _ => Err(format!("Unknown method: {method}")),
     }
 }

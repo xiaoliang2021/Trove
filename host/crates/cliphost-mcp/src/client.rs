@@ -30,16 +30,16 @@ impl RpcError {
 
 pub fn rpc_call(root: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
     let endpoint = agent_access::load_agent_endpoint(root)
-        .map_err(|_| RpcError::host_not_running("ClipHost is not running (agent-endpoint.json missing)."))?;
+        .map_err(|_| RpcError::host_not_running("Trove is not running (agent-endpoint.json missing)."))?;
     let token = agent_access::load_token(root).ok_or_else(|| {
         RpcError::new(
             "AGENT_DISABLED",
-            "AI agent is disabled or has no token; enable it in ClipHost settings.",
+            "AI agent is disabled or has no token; enable it in Trove settings.",
         )
     })?;
     verify_host(&endpoint).map_err(|error| {
         RpcError::host_not_running(format!(
-            "ClipHost endpoint is stale ({}). Start ClipHost and try again.",
+            "Trove endpoint is stale ({}). Start Trove and try again.",
             error.message
         ))
     })?;
@@ -63,7 +63,7 @@ pub fn rpc_call(root: &Path, method: &str, params: Value) -> Result<Value, RpcEr
     let value: Value = serde_json::from_str(&response).map_err(|error| {
         RpcError::new(
             "INTERNAL_ERROR",
-            format!("Invalid response from ClipHost ({status}): {error}"),
+            format!("Invalid response from Trove ({status}): {error}"),
         )
     })?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -83,11 +83,28 @@ pub fn rpc_call(root: &Path, method: &str, params: Value) -> Result<Value, RpcEr
         .get("message")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .unwrap_or_else(|| format!("ClipHost returned HTTP {status}"));
+        .unwrap_or_else(|| format!("Trove returned HTTP {status}"));
     Err(RpcError::new(code, message))
 }
 
 fn verify_host(endpoint: &agent_access::AgentEndpoint) -> Result<(), RpcError> {
+    // `agent-endpoint.json` is written before the local service finishes
+    // warming up, so the first call after launch can see `ok:false` for a
+    // moment. Retry briefly instead of telling the agent the host is dead.
+    let mut last = None;
+    for attempt in 0..4 {
+        match verify_host_once(endpoint) {
+            Ok(()) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+        if attempt < 3 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Err(last.expect("at least one health check ran"))
+}
+
+fn verify_host_once(endpoint: &agent_access::AgentEndpoint) -> Result<(), RpcError> {
     let (status, body) = get(endpoint.port, "/api/health").map_err(|message| {
         RpcError::host_not_running(format!("health check failed: {message}"))
     })?;
@@ -144,7 +161,7 @@ fn post(
     body: &str,
 ) -> Result<(u16, String), String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|error| format!("cannot connect to ClipHost on 127.0.0.1:{port}: {error}"))?;
+        .map_err(|error| format!("cannot connect to Trove on 127.0.0.1:{port}: {error}"))?;
     let timeout = Some(Duration::from_secs(10));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);

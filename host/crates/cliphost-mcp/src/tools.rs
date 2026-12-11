@@ -28,6 +28,10 @@ pub const TOOL_NAMES: &[&str] = &[
     "add_from_clipboard",
     "clipboard_search",
     "clipboard_get",
+    "clipboard_add",
+    "list_task_lists",
+    "create_task_list",
+    "delete_task_list",
     "content_undo",
 ];
 
@@ -35,7 +39,7 @@ pub fn tool_catalog() -> Vec<Tool> {
     vec![
         tool(
             "host_status",
-            "Check whether the ClipHost host is running and which agent capabilities are enabled. Call this first when a tool reports HOST_NOT_RUNNING.",
+            "Check whether the Trove host is running and which agent capabilities are enabled. Call this first when a tool reports HOST_NOT_RUNNING.",
             json!({}),
             &[],
         ),
@@ -137,10 +141,11 @@ pub fn tool_catalog() -> Vec<Tool> {
         ),
         tool(
             "create_task",
-            "Create a task. Times are epoch milliseconds; rrule is an RFC 5545 string.",
+            "Create a task. Times are epoch milliseconds; rrule is an RFC 5545 string. Pass list to file it into a task list (created automatically when missing).",
             json!({
                 "title": { "type": "string" },
                 "notes": { "type": "string" },
+                "list": { "type": "string", "description": "Task list name, e.g. 工作任务." },
                 "dueAt": { "type": "integer" },
                 "remindAt": { "type": "integer" },
                 "rrule": { "type": "string" },
@@ -224,6 +229,38 @@ pub fn tool_catalog() -> Vec<Tool> {
             &["id"],
         ),
         tool(
+            "clipboard_add",
+            "Write text into Trove clipboard history (it appears in the clipboard window, not on the system clipboard). Requires the agent write switch.",
+            json!({
+                "text": { "type": "string", "description": "Text to store as one history item." }
+            }),
+            &["text"],
+        ),
+        tool(
+            "list_task_lists",
+            "List task lists (the sidebar of the task page) with their icons.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "create_task_list",
+            "Create a task list. An existing name is returned as-is. Requires the agent write switch.",
+            json!({
+                "name": { "type": "string" },
+                "icon": { "type": "string", "description": "Emoji or img:<absolute path>; defaults to 📋." }
+            }),
+            &["name"],
+        ),
+        tool(
+            "delete_task_list",
+            "Delete a task list. Its tasks move back to the inbox. Pass confirm=true; requires the delete switch.",
+            json!({
+                "name": { "type": "string" },
+                "confirm": { "type": "boolean", "description": "Must be true." }
+            }),
+            &["name", "confirm"],
+        ),
+        tool(
             "content_undo",
             "Undo a deletion using the undo token returned by delete_memo/delete_task.",
             json!({ "undoToken": { "type": "string" } }),
@@ -267,6 +304,9 @@ pub fn map_call(name: &str, arguments: JsonObject) -> Result<(String, Value), St
         "complete_task" => "task.complete",
         "reopen_task" => "task.reopen",
         "delete_task" => "task.delete",
+        "list_task_lists" => "taskList.list",
+        "create_task_list" => "taskList.create",
+        "delete_task_list" => "taskList.delete",
         "add_from_clipboard" => {
             let target = params
                 .get("target")
@@ -284,6 +324,7 @@ pub fn map_call(name: &str, arguments: JsonObject) -> Result<(String, Value), St
         }
         "clipboard_search" => "agent.clipboard.search",
         "clipboard_get" => "agent.clipboard.get",
+        "clipboard_add" => "agent.clipboard.add",
         "content_undo" => "content.undo",
         other => return Err(format!("Unknown tool: {other}")),
     };

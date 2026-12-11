@@ -1,4 +1,4 @@
-//! `cliphost-mcp` — stdio MCP server for ClipHost.
+//! `cliphost-mcp` — stdio MCP server for Trove.
 //!
 //! stdout is reserved for the protocol stream; every diagnostic goes to stderr.
 

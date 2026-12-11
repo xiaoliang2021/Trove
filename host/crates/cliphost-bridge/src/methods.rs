@@ -249,6 +249,13 @@ impl HostBridgeMethods {
 
     pub const TASK_LIST: &'static str = "task.list";
 
+    /// Task list definitions stored in `Configs/TaskLists.json`.
+    pub const TASK_LIST_DEFS: &'static str = "taskList.list";
+
+    pub const TASK_LIST_CREATE: &'static str = "taskList.create";
+
+    pub const TASK_LIST_DELETE: &'static str = "taskList.delete";
+
     pub const TASK_GET: &'static str = "task.get";
 
     pub const TASK_DUE: &'static str = "task.due";
@@ -274,6 +281,9 @@ impl HostBridgeMethods {
     pub const AGENT_CLIPBOARD_SEARCH: &'static str = "agent.clipboard.search";
 
     pub const AGENT_CLIPBOARD_GET: &'static str = "agent.clipboard.get";
+
+    /// Agent-supplied text written into clipboard history.
+    pub const AGENT_CLIPBOARD_ADD: &'static str = "agent.clipboard.add";
 
 }
 
@@ -400,6 +410,9 @@ pub static ALL_METHODS: &[&str] = &[
     HostBridgeMethods::MEMO_UPDATE,
     HostBridgeMethods::MEMO_DELETE,
     HostBridgeMethods::TASK_LIST,
+    HostBridgeMethods::TASK_LIST_DEFS,
+    HostBridgeMethods::TASK_LIST_CREATE,
+    HostBridgeMethods::TASK_LIST_DELETE,
     HostBridgeMethods::TASK_GET,
     HostBridgeMethods::TASK_DUE,
     HostBridgeMethods::TASK_CREATE,
@@ -413,4 +426,5 @@ pub static ALL_METHODS: &[&str] = &[
     HostBridgeMethods::CONTENT_UNDO,
     HostBridgeMethods::AGENT_CLIPBOARD_SEARCH,
     HostBridgeMethods::AGENT_CLIPBOARD_GET,
+    HostBridgeMethods::AGENT_CLIPBOARD_ADD,
 ];

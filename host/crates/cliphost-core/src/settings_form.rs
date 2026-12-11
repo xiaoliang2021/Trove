@@ -843,7 +843,7 @@ fn agent_fields(data_root: &str) -> Vec<Value> {
         field(
             "McpJson",
             tr("MCP 配置片段", "MCP configuration"),
-            tr("复制到 WorkBuddy 的 mcp.json；不包含令牌。", "Copy into WorkBuddy's mcp.json. The token is not included."),
+            tr("复制到支持 MCP 的客户端（Claude Desktop、Cursor、Trae/WorkBuddy、Cline 等）配置中；已包含 MCP 程序的绝对路径，不包含令牌。", "Copy into any MCP client (Claude Desktop, Cursor, Trae/WorkBuddy, Cline and similar). The MCP executable path is absolute; the token is not included."),
             tr("连接", "Connection"),
             "text",
             5,

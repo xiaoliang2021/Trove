@@ -87,6 +87,7 @@ pub mod menu_api;
 pub mod menu_sessions;
 pub mod model;
 pub mod task;
+pub mod task_lists;
 pub mod ole_drag;
 pub mod overlay_row_actions;
 #[cfg(windows)]
