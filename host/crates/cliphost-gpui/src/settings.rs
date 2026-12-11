@@ -21,9 +21,9 @@ use cliphost_core::{
 };
 use gpui::{
     div, point, prelude::*, px, relative, size, AnyElement, AnyWindowHandle, App, Bounds,
-    Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels, ScrollHandle,
-    SharedString, Subscription, Task, Timer, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Pixels,
+    ScrollHandle, SharedString, Subscription, Task, Timer, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use crate::crisp_svg::svg;
 use crate::smooth_wheel::{self, SmoothWheelExt};
@@ -3808,7 +3808,18 @@ impl SettingsForm {
                         },
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.save(&key, json!(!on), window, cx)
+                        // Regenerating is a one-shot action: the flag resets on
+                        // the next read, so confirm it here or the switch looks
+                        // like it did nothing.
+                        let regenerate = key == "RegenerateToken";
+                        this.save(&key, json!(if regenerate { true } else { !on }), window, cx);
+                        if regenerate {
+                            this.message = Some(FormMessage::Raw(
+                                false,
+                                tr("访问令牌已重新生成。", "Access token regenerated.").into(),
+                            ));
+                            cx.notify();
+                        }
                     }))
                     .into_any_element()
             }
@@ -4421,7 +4432,16 @@ impl SettingsForm {
                     t,
                 ),
             },
-            Kind::External => self.read_only(text_value(field), t),
+            Kind::External => {
+                // The agent page shows artefacts meant to be copied out: the
+                // token and the MCP snippet. Truncating them made the section
+                // unusable, so render the full text with a copy button.
+                if self.config_id == "agent" && matches!(key.as_str(), "Token" | "McpJson") {
+                    self.copy_block(field, &key, t, cx)
+                } else {
+                    self.read_only(text_value(field), t)
+                }
+            }
         }
     }
 
@@ -4432,6 +4452,51 @@ impl SettingsForm {
                 {text}
             </div>
         }
+            .into_any_element()
+    }
+
+    /// Full-width, wrapping text plus a copy button, for values the user has to
+    /// move into another app (agent token, MCP snippet).
+    fn copy_block(
+        &self,
+        field: &Value,
+        key: &str,
+        t: &ThemeTokens,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let text = text_value(field);
+        let body = text.clone();
+        let id = SharedString::from(format!("copy-{key}"));
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(color(&t.border))
+                    .bg(color(&t.tertiary))
+                    .p(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(color(&t.text))
+                    .font_family("Consolas")
+                    .child(text),
+            )
+            .child(self.small_button(id, tr("复制", "Copy"), t, cx).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(body.clone()));
+                    this.message = Some(FormMessage::Raw(
+                        false,
+                        tr("已复制到剪贴板。", "Copied to clipboard.").into(),
+                    ));
+                    cx.notify();
+                }),
+            ))
             .into_any_element()
     }
 
@@ -4469,7 +4534,12 @@ impl SettingsForm {
             .trim()
             .to_string();
         let geometry = SettingsGeometry::new(f32::from(window.viewport_size().width), s);
-        let wide = (self.compact && kind(field) != Kind::Switch)
+        // The token and the MCP snippet are long, copyable values; a narrow
+        // control column would wrap them into an unreadable column.
+        let agent_copy_field = self.config_id == "agent"
+            && matches!(field["key"].as_str(), Some("Token" | "McpJson"));
+        let wide = agent_copy_field
+            || (self.compact && kind(field) != Kind::Switch)
             || matches!(
                 kind(field),
                 Kind::Text
