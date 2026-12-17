@@ -4,16 +4,18 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     fs::{self, File},
     io::{Read, Write},
     path::Path,
     time::Duration,
 };
 
-const BITIFUL: &str = "https://quicker-pkgs.s3.bitiful.net";
-const GITHUB: &str = "https://api.github.com/repos/ceastld/eaclip/releases/latest";
-const UPDATE_API: &str = "https://update.alinko.cc/eaclip/version.json";
+/// Trove is a fork of eaclip; updates must only ever come from Trove's own
+/// releases. The upstream sources published a newer eaclip build that would
+/// have replaced Trove with the original project.
+const GITHUB: &str = "https://api.github.com/repos/xiaoliang2021/Trove/releases/latest";
+const RELEASE_TAG: &str = "https://github.com/xiaoliang2021/Trove/releases/tag";
+const RELEASE_DOWNLOAD: &str = "https://github.com/xiaoliang2021/Trove/releases/download";
 
 fn allowed_url(value: &url::Url) -> bool {
     value.scheme() == "https"
@@ -23,9 +25,7 @@ fn allowed_url(value: &url::Url) -> bool {
         && matches!(
             value.host_str(),
             Some(
-                "update.alinko.cc"
-                    | "quicker-pkgs.s3.bitiful.net"
-                    | "api.github.com"
+                "api.github.com"
                     | "github.com"
                     | "release-assets.githubusercontent.com"
                     | "objects.githubusercontent.com"
@@ -37,7 +37,7 @@ fn client(timeout: Duration) -> Result<Client> {
     // Same provider as ClipHost; helper executes before normal host TLS setup.
     let _ = rustls::crypto::ring::default_provider().install_default();
     Ok(Client::builder()
-        .user_agent(concat!("EaClip-Updater/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Trove-Updater/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .connect_timeout(Duration::from_secs(12))
         .timeout(timeout)
@@ -72,164 +72,6 @@ fn bounded_get(client: &Client, address: &str, limit: u64) -> Result<Vec<u8>> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApiManifest {
-    product: String,
-    release: String,
-    version: String,
-    download_url: String,
-    sha256_sums_url: String,
-    sha256: Option<String>,
-    size: Option<u64>,
-    notes: Option<String>,
-}
-
-fn validate_api_manifest(manifest: &ApiManifest) -> Result<String> {
-    let release = Version::parse_release(&manifest.release)?;
-    if manifest.product != "eaclip"
-        || Version::parse(&manifest.version)? != release
-        || manifest.version != format!("{}.0", manifest.release)
-        || manifest
-            .size
-            .is_some_and(|size| size == 0 || size > MAX_ARCHIVE)
-        || manifest
-            .sha256
-            .as_deref()
-            .is_some_and(|hash| !valid_hash(hash))
-    {
-        return Err(invalid("版本检查API的产品、版本或摘要无效"));
-    }
-    let stem = format!("eaclip-{}-windows-x64", manifest.release);
-    let github = format!(
-        "https://github.com/ceastld/eaclip/releases/download/rust-v{}/{stem}",
-        manifest.release
-    );
-    let domestic = format!("{BITIFUL}/eaclip/rust-v{}/{stem}", manifest.release);
-    if ![format!("{github}.zip"), format!("{domestic}.zip")].contains(&manifest.download_url)
-        || ![
-            format!("{github}.SHA256SUMS.txt"),
-            format!("{domestic}.SHA256SUMS.txt"),
-        ]
-        .contains(&manifest.sha256_sums_url)
-    {
-        return Err(invalid("版本检查API的附件地址与正式版本不匹配"));
-    }
-    Ok(stem)
-}
-
-fn api_release(client: &Client) -> Result<OfficialRelease> {
-    let manifest: ApiManifest =
-        serde_json::from_slice(&bounded_get(client, UPDATE_API, 64 * 1024)?)?;
-    let stem = validate_api_manifest(&manifest)?;
-    let sha256 = match manifest.sha256 {
-        Some(hash) => hash.to_lowercase(),
-        None => {
-            let sums = bounded_get(client, &manifest.sha256_sums_url, 16 * 1024)?;
-            parse_sums(&sums, &stem)?[&format!("{stem}.zip")].clone()
-        }
-    };
-    let github = format!(
-        "https://github.com/ceastld/eaclip/releases/download/rust-v{}/{stem}.zip",
-        manifest.release
-    );
-    let domestic = format!("{BITIFUL}/eaclip/rust-v{}/{stem}.zip", manifest.release);
-    let alternate = if manifest.download_url == github {
-        domestic
-    } else {
-        github
-    };
-    Ok(OfficialRelease {
-        version: manifest.version,
-        download_urls: vec![manifest.download_url, alternate],
-        sha256,
-        size: manifest.size,
-        release_url: format!(
-            "https://github.com/ceastld/eaclip/releases/tag/rust-v{}",
-            manifest.release
-        ),
-        release_notes: manifest.notes,
-        source: "Cloudflare".into(),
-    })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Pointer {
-    package_name: String,
-    version: String,
-    release: String,
-    build: u64,
-}
-
-fn domestic_release(client: &Client) -> Result<OfficialRelease> {
-    let pointer: Pointer = serde_json::from_slice(&bounded_get(
-        client,
-        &format!("{BITIFUL}/cea.cliphost.rust/version.json"),
-        64 * 1024,
-    )?)?;
-    domestic_from_pointer(client, pointer)
-}
-
-fn domestic_from_pointer(client: &Client, pointer: Pointer) -> Result<OfficialRelease> {
-    validate_pointer(&pointer)?;
-    let version = pointer.release;
-    let stem = format!("eaclip-{version}-windows-x64");
-    let base = format!("{BITIFUL}/eaclip/rust-v{version}/{stem}");
-    let sums = bounded_get(client, &format!("{base}.SHA256SUMS.txt"), 16 * 1024)?;
-    let sums = parse_sums(&sums, &stem)?;
-    Ok(OfficialRelease {
-        version: pointer.version,
-        download_urls: vec![
-            format!("{base}.zip"),
-            format!(
-                "https://github.com/ceastld/eaclip/releases/download/rust-v{version}/{stem}.zip"
-            ),
-        ],
-        sha256: sums[&format!("{stem}.zip")].clone(),
-        size: None,
-        release_url: format!("https://github.com/ceastld/eaclip/releases/tag/rust-v{version}"),
-        release_notes: None,
-        source: "Bitiful".into(),
-    })
-}
-
-fn validate_pointer(pointer: &Pointer) -> Result<()> {
-    let remote = Version::parse_release(&pointer.release)?;
-    let full = Version::parse(&pointer.version)?;
-    if pointer.package_name != "cea.cliphost.rust"
-        || pointer.build != 0
-        || full != remote
-        || pointer.version != format!("{}.0", pointer.release)
-    {
-        return Err(invalid("国内更新源的包身份或版本不匹配"));
-    }
-    Ok(())
-}
-
-fn parse_sums(bytes: &[u8], stem: &str) -> Result<HashMap<String, String>> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| invalid("更新摘要不是UTF-8"))?
-        .trim_start_matches('\u{feff}');
-    let names = [format!("{stem}.zip"), format!("{stem}.build-info.json")];
-    let mut values = HashMap::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let (hash, name) = line
-            .split_once("  ")
-            .ok_or_else(|| invalid("更新摘要格式无效"))?;
-        if !valid_hash(hash)
-            || !names.iter().any(|allowed| allowed == name)
-            || values.insert(name.into(), hash.to_lowercase()).is_some()
-        {
-            return Err(invalid("更新摘要包含重复或未知文件"));
-        }
-    }
-    if values.len() != 2 {
-        return Err(invalid("更新摘要缺少文件"));
-    }
-    Ok(values)
-}
-
-#[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
     draft: bool,
@@ -259,14 +101,14 @@ fn parse_github(release: GithubRelease) -> Result<OfficialRelease> {
     }
     let version = release
         .tag_name
-        .strip_prefix("rust-v")
-        .ok_or_else(|| invalid("发布标签不是Rust正式版"))?;
+        .strip_prefix('v')
+        .ok_or_else(|| invalid("发布标签不是Trove正式版"))?;
     Version::parse_release(version)?;
-    let release_url = format!("https://github.com/ceastld/eaclip/releases/tag/rust-v{version}");
+    let release_url = format!("{RELEASE_TAG}/v{version}");
     if release.html_url != release_url {
         return Err(invalid("发布仓库不匹配"));
     }
-    let name = format!("eaclip-{version}-windows-x64.zip");
+    let name = format!("Trove-{version}-windows-x64.zip");
     let assets: Vec<_> = release.assets.iter().filter(|a| a.name == name).collect();
     if assets.len() != 1 {
         return Err(invalid("发布缺少唯一的x64便携包"));
@@ -277,8 +119,7 @@ fn parse_github(release: GithubRelease) -> Result<OfficialRelease> {
         .as_deref()
         .and_then(|v| v.strip_prefix("sha256:"))
         .ok_or_else(|| invalid("GitHub附件缺少可信SHA-256摘要"))?;
-    let address =
-        format!("https://github.com/ceastld/eaclip/releases/download/rust-v{version}/{name}");
+    let address = format!("{RELEASE_DOWNLOAD}/v{version}/{name}");
     if !valid_hash(hash)
         || asset.size == 0
         || asset.size > MAX_ARCHIVE
@@ -289,7 +130,7 @@ fn parse_github(release: GithubRelease) -> Result<OfficialRelease> {
     }
     Ok(OfficialRelease {
         version: format!("{version}.0"),
-        download_urls: vec![format!("{BITIFUL}/eaclip/rust-v{version}/{name}"), address],
+        download_urls: vec![address],
         sha256: hash.to_lowercase(),
         size: Some(asset.size),
         release_url,
@@ -301,46 +142,11 @@ fn parse_github(release: GithubRelease) -> Result<OfficialRelease> {
 /// Fetches fixed public HTTPS metadata only. This performs no filesystem writes.
 pub fn check_official_release() -> Result<OfficialRelease> {
     let client = client(Duration::from_secs(12))?;
-    with_fallbacks(
-        || api_release(&client),
-        || domestic_release(&client),
-        || github_release(&client),
-    )
+    github_release(&client)
 }
 
-fn with_fallbacks(
-    api: impl FnOnce() -> Result<OfficialRelease>,
-    domestic: impl FnOnce() -> Result<OfficialRelease>,
-    github: impl FnOnce() -> Result<OfficialRelease>,
-) -> Result<OfficialRelease> {
-    let api_error = match api() {
-        Ok(release) => return Ok(release),
-        Err(error) => error,
-    };
-    match domestic() {
-        Ok(release) => Ok(release),
-        Err(domestic) => github().map_err(|github| {
-            invalid(format!(
-                "检查更新失败。版本API：{api_error}；国内源：{domestic}；GitHub：{github}"
-            ))
-        }),
-    }
-}
-
-pub(crate) fn check_for_version(current: &str) -> Result<OfficialRelease> {
-    let domestic = check_official_release()?;
-    if Version::parse(&domestic.version)? > Version::parse(current)? || domestic.source != "Bitiful"
-    {
-        return Ok(domestic);
-    }
-    // A mirror may lag when a release deliberately skips its upload. Failure
-    // of this supplementary check does not make the domestic source unusable.
-    if let Ok(github) = github_release(&client(Duration::from_secs(8))?) {
-        if Version::parse(&github.version)? > Version::parse(&domestic.version)? {
-            return Ok(github);
-        }
-    }
-    Ok(domestic)
+pub(crate) fn check_for_version(_current: &str) -> Result<OfficialRelease> {
+    check_official_release()
 }
 
 pub(crate) fn download_archive(
@@ -458,149 +264,96 @@ pub(crate) fn download_loopback(
 mod tests {
     use super::*;
 
-    fn api_manifest() -> ApiManifest {
-        serde_json::from_value(serde_json::json!({
-            "product": "eaclip",
-            "release": "0.32.5",
-            "version": "0.32.5.0",
-            "downloadUrl": "https://github.com/ceastld/eaclip/releases/download/rust-v0.32.5/eaclip-0.32.5-windows-x64.zip",
-            "sha256SumsUrl": "https://github.com/ceastld/eaclip/releases/download/rust-v0.32.5/eaclip-0.32.5-windows-x64.SHA256SUMS.txt",
-            "notes": "ClipHost 0.32.5 (GPUI)"
-        })).unwrap()
+    fn trove_release_json(version: &str) -> serde_json::Value {
+        serde_json::json!({
+            "tag_name": format!("v{version}"),
+            "draft": false,
+            "prerelease": false,
+            "html_url": format!("https://github.com/xiaoliang2021/Trove/releases/tag/v{version}"),
+            "body": "Trove release",
+            "assets": [{
+                "name": format!("Trove-{version}-windows-x64.zip"),
+                "size": 26_003_842,
+                "state": "uploaded",
+                "digest": format!("sha256:{}", "a".repeat(64)),
+                "browser_download_url": format!(
+                    "https://github.com/xiaoliang2021/Trove/releases/download/v{version}/Trove-{version}-windows-x64.zip"
+                )
+            }]
+        })
+    }
+
+    fn parse(json: serde_json::Value) -> Result<OfficialRelease> {
+        let release: GithubRelease = serde_json::from_value(json)?;
+        parse_github(release)
     }
 
     #[test]
-    fn api_manifest_accepts_deployed_schema_and_inline_hash() {
-        let mut manifest = api_manifest();
-        assert_eq!(
-            validate_api_manifest(&manifest).unwrap(),
-            "eaclip-0.32.5-windows-x64"
-        );
-        manifest.sha256 = Some("a".repeat(64));
-        manifest.size = Some(23_945_856);
-        assert!(validate_api_manifest(&manifest).is_ok());
-    }
-
-    #[test]
-    fn api_manifest_rejects_wrong_product_version_and_attachments() {
-        for (field, value) in [
-            ("product", "raishot"),
-            ("release", "0.32.5-beta"),
-            ("version", "0.32.6.0"),
-            ("version", "0.32.5.1"),
-            ("downloadUrl", "https://github.com/ceastld/eaclip/releases/download/rust-v0.32.4/eaclip-0.32.4-windows-x64.zip"),
-            ("downloadUrl", "https://github.com/ceastld/other/releases/download/rust-v0.32.5/eaclip-0.32.5-windows-x64.zip"),
-            ("sha256SumsUrl", "https://example.test/sums.txt"),
-            ("sha256", "invalid"),
-        ] {
-            let mut json = serde_json::to_value(serde_json::json!({
-                "product": "eaclip", "release": "0.32.5", "version": "0.32.5.0",
-                "downloadUrl": api_manifest().download_url,
-                "sha256SumsUrl": api_manifest().sha256_sums_url,
-            })).unwrap();
-            json[field] = value.into();
-            let manifest: ApiManifest = serde_json::from_value(json).unwrap();
-            assert!(validate_api_manifest(&manifest).is_err(), "{field}: {value}");
-        }
-    }
-
-    fn fake_release(source: &str) -> OfficialRelease {
-        OfficialRelease {
-            version: "0.32.5.0".into(),
-            download_urls: vec![],
-            sha256: "a".repeat(64),
-            size: None,
-            release_url: String::new(),
-            release_notes: None,
-            source: source.into(),
-        }
-    }
-
-    #[test]
-    fn api_success_does_not_query_legacy_sources_and_failure_falls_back() {
-        let release = with_fallbacks(
-            || Ok(fake_release("Cloudflare")),
-            || panic!("successful API must not query Bitiful"),
-            || panic!("successful API must not query GitHub"),
-        )
-        .unwrap();
-        assert_eq!(release.source, "Cloudflare");
-        let release = with_fallbacks(
-            || Err(invalid("API unavailable")),
-            || Ok(fake_release("Bitiful")),
-            || panic!("successful Bitiful fallback must not query GitHub"),
-        )
-        .unwrap();
-        assert_eq!(release.source, "Bitiful");
-        let release = with_fallbacks(
-            || Err(invalid("API unavailable")),
-            || Err(invalid("Bitiful unavailable")),
-            || Ok(fake_release("GitHub")),
-        )
-        .unwrap();
+    fn trove_release_is_parsed_with_digest_and_download_url() {
+        let release = parse(trove_release_json("0.32.9")).unwrap();
+        assert_eq!(release.version, "0.32.9.0");
         assert_eq!(release.source, "GitHub");
-        let error = with_fallbacks(
-            || Err(invalid("API unavailable")),
-            || Err(invalid("Bitiful unavailable")),
-            || Err(invalid("GitHub unavailable")),
-        )
-        .unwrap_err()
-        .to_string();
-        for message in [
-            "API unavailable",
-            "Bitiful unavailable",
-            "GitHub unavailable",
-        ] {
-            assert!(error.contains(message));
-        }
-    }
-    #[test]
-    fn pointer_rejects_other_product_and_prerelease() {
-        let mut p = Pointer {
-            package_name: "cea.cliphost.rust".into(),
-            version: "0.31.31.0".into(),
-            release: "0.31.31".into(),
-            build: 0,
-        };
-        assert!(validate_pointer(&p).is_ok());
-        p.package_name = "cea.cliphost".into();
-        assert!(validate_pointer(&p).is_err());
-        p.package_name = "cea.cliphost.rust".into();
-        p.release = "0.31.32-beta".into();
-        assert!(validate_pointer(&p).is_err());
-    }
-    #[test]
-    fn sums_rejects_duplicate_unknown_and_missing() {
-        let stem = "eaclip-1.2.3-windows-x64";
-        let good = format!(
-            "{}  {stem}.zip\n{}  {stem}.build-info.json\n",
-            "a".repeat(64),
-            "b".repeat(64)
+        assert_eq!(release.sha256, "a".repeat(64));
+        assert_eq!(
+            release.release_url,
+            "https://github.com/xiaoliang2021/Trove/releases/tag/v0.32.9"
         );
-        assert!(parse_sums(good.as_bytes(), stem).is_ok());
-        assert!(parse_sums(
-            format!("{good}{}  {stem}.zip", "a".repeat(64)).as_bytes(),
-            stem
-        )
-        .is_err());
-        assert!(parse_sums(good.replace(".build-info.json", ".exe").as_bytes(), stem).is_err());
+        assert_eq!(
+            release.download_urls,
+            vec!["https://github.com/xiaoliang2021/Trove/releases/download/v0.32.9/Trove-0.32.9-windows-x64.zip"]
+        );
     }
+
     #[test]
-    fn redirects_require_official_https_hosts() {
+    fn trove_release_rejects_upstream_and_malformed_releases() {
+        for (field, value) in [
+            ("tag_name", serde_json::json!("rust-v0.32.9")),
+            ("tag_name", serde_json::json!("v0.32.9-beta")),
+            (
+                "html_url",
+                serde_json::json!("https://github.com/ceastld/eaclip/releases/tag/v0.32.9"),
+            ),
+            ("prerelease", serde_json::json!(true)),
+            ("draft", serde_json::json!(true)),
+        ] {
+            let mut json = trove_release_json("0.32.9");
+            json[field] = value.clone();
+            assert!(parse(json).is_err(), "{field}: {value}");
+        }
+        let mut wrong_asset = trove_release_json("0.32.9");
+        wrong_asset["assets"][0]["name"] = "eaclip-0.32.9-windows-x64.zip".into();
+        assert!(parse(wrong_asset).is_err());
+        let mut no_digest = trove_release_json("0.32.9");
+        no_digest["assets"][0]["digest"] = serde_json::Value::Null;
+        assert!(parse(no_digest).is_err());
+        let mut wrong_url = trove_release_json("0.32.9");
+        wrong_url["assets"][0]["browser_download_url"] =
+            "https://github.com/ceastld/eaclip/releases/download/v0.32.9/eaclip-0.32.9-windows-x64.zip"
+                .into();
+        assert!(parse(wrong_url).is_err());
+    }
+
+    #[test]
+    fn redirects_require_trove_release_https_hosts() {
         for address in [
             "http://github.com/a",
             "https://github.com.evil.test/a",
             "https://user@github.com/a",
             "https://github.com:444/a",
+            "https://update.alinko.cc/eaclip/version.json",
+            "https://quicker-pkgs.s3.bitiful.net/cea.cliphost.rust/version.json",
         ] {
-            assert!(!allowed_url(&url::Url::parse(address).unwrap()));
+            assert!(!allowed_url(&url::Url::parse(address).unwrap()), "{address}");
         }
         assert!(allowed_url(
             &url::Url::parse("https://release-assets.githubusercontent.com/a").unwrap()
         ));
-        assert!(allowed_url(&url::Url::parse(UPDATE_API).unwrap()));
+        assert!(allowed_url(
+            &url::Url::parse("https://api.github.com/repos/xiaoliang2021/Trove/releases/latest")
+                .unwrap()
+        ));
         assert!(!allowed_url(
-            &url::Url::parse("https://update.alinko.cc.evil.test/eaclip/version.json").unwrap()
+            &url::Url::parse("https://api.github.com.evil.test/repos/x").unwrap()
         ));
     }
 }

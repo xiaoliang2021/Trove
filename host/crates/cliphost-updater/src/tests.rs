@@ -28,7 +28,7 @@ pub(crate) fn fake_pe(marker: u8) -> Vec<u8> {
 pub(crate) fn make_package(root: &Path, version: &str, marker: u8) -> Manifest {
     fs::create_dir_all(root).unwrap();
     let mut files = Vec::new();
-    for name in ["cliphost-app.exe", "vcruntime140.dll"] {
+    for name in ["Trove.exe", "vcruntime140.dll"] {
         let bytes = fake_pe(marker);
         fs::write(root.join(name), &bytes).unwrap();
         files.push(PayloadFile {
@@ -38,9 +38,9 @@ pub(crate) fn make_package(root: &Path, version: &str, marker: u8) -> Manifest {
         });
     }
     let info = Manifest {
-        product: "ClipHost Rust".into(),
+        product: "Trove".into(),
         version: version.into(),
-        executable: "cliphost-app.exe".into(),
+        executable: "Trove.exe".into(),
         sha256: files[0].sha256.clone(),
         renderer: "gpui".into(),
         profile: "release".into(),
@@ -63,11 +63,11 @@ fn archive(root: &Path, destination: &Path, extra: Option<&str>) {
     let mut zip = zip::ZipWriter::new(fs::File::create(destination).unwrap());
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    zip.add_directory("ClipHost-Rust/", options).unwrap();
+    zip.add_directory("Trove/", options).unwrap();
     for entry in fs::read_dir(root).unwrap() {
         let entry = entry.unwrap();
         zip.start_file(
-            format!("ClipHost-Rust/{}", entry.file_name().to_string_lossy()),
+            format!("Trove/{}", entry.file_name().to_string_lossy()),
             options,
         )
         .unwrap();
@@ -108,11 +108,11 @@ fn archive_validates_payload_and_rejects_traversal_unknown_and_case_duplicates()
     archive(&root, &zip, None);
     assert!(package::extract_archive(&zip, &temp.path().join("valid"), "1.2.3.0").is_ok());
     for (index, path) in [
-        "ClipHost-Rust/../outside.exe",
-        "ClipHost-Rust/userdata.db",
-        "ClipHost-Rust/CLIPHOST-APP.EXE",
-        "other/cliphost-app.exe",
-        "ClipHost-Rust/file.txt:ads",
+        "Trove/../outside.exe",
+        "Trove/userdata.db",
+        "Trove/TROVE.EXE",
+        "other/Trove.exe",
+        "Trove/file.txt:ads",
     ]
     .iter()
     .enumerate()
@@ -136,7 +136,7 @@ fn archive_rejects_wrong_version_hash_architecture_and_links() {
     let zip = temp.path().join("package.zip");
     archive(&root, &zip, None);
     assert!(package::extract_archive(&zip, &temp.path().join("version"), "1.2.4.0").is_err());
-    fs::write(root.join("cliphost-app.exe"), fake_pe(3)).unwrap();
+    fs::write(root.join("Trove.exe"), fake_pe(3)).unwrap();
     archive(&root, &temp.path().join("bad-sha.zip"), None);
     assert!(package::extract_archive(
         &temp.path().join("bad-sha.zip"),
@@ -149,7 +149,7 @@ fn archive_rejects_wrong_version_hash_architecture_and_links() {
     assert!(package::validate_manifest(&wrong, "1.2.3.0", true).is_err());
     let mut zip = zip::ZipWriter::new(fs::File::create(temp.path().join("link.zip")).unwrap());
     zip.add_symlink(
-        "ClipHost-Rust/cliphost-app.exe",
+        "Trove/Trove.exe",
         "../../outside.exe",
         zip::write::SimpleFileOptions::default(),
     )

@@ -182,7 +182,7 @@ fn supplement_launcher_contract(installed: &Path, payload: &Path) -> Result<()> 
         if manifest
             .get("packageName")
             .and_then(|v| v.as_str())
-            .is_some_and(|s| s != "cea.cliphost.rust")
+            .is_some_and(|s| !matches!(s, "cea.cliphost.rust" | "Trove" | "trove"))
         {
             return Err(invalid("包名称不属于x64 Rust宿主"));
         }
@@ -588,15 +588,29 @@ fn replace_files(plan: &Plan, old: &Manifest, new: &Manifest) -> Result<Vec<Chan
     verify_payload(&plan.install_root, old)?;
     let backup = plan.stage.join("rollback");
     fs::create_dir(&backup)?;
+    let payload = plan.stage.join("payload");
     let new_names: BTreeSet<_> = new
         .files
         .iter()
         .map(|f| f.name.clone())
-        .chain(METADATA.iter().map(|s| s.to_string()))
+        .chain(
+            METADATA
+                .iter()
+                .filter(|name| payload.join(name).is_file())
+                .map(|name| name.to_string()),
+        )
         .collect();
     let mut changes = Vec::new();
     let result = (|| {
         for name in replacement_names(old, new) {
+            // Metadata files are optional in the archive; keep the installed
+            // copy when the new package did not ship one.
+            if METADATA.contains(&name.as_str())
+                && !new_names.contains(&name)
+                && !new.files.iter().any(|file| file.name == name)
+            {
+                continue;
+            }
             let destination = plan.install_root.join(&name);
             let had_original = destination.exists();
             if had_original {
@@ -605,7 +619,7 @@ fn replace_files(plan: &Plan, old: &Manifest, new: &Manifest) -> Result<Vec<Chan
                     return Err(invalid("安装目标不是普通文件"));
                 }
             }
-            let incoming = plan.stage.join("payload").join(&name);
+            let incoming = payload.join(&name);
             let replacement = plan.stage.join(format!("incoming-{name}"));
             if new_names.contains(&name) {
                 reject_links(&incoming)?;

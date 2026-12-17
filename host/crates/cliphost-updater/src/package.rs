@@ -11,7 +11,7 @@ use std::{
 pub(crate) const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 1024 * 1024;
-pub(crate) const EXE: &str = "cliphost-app.exe";
+pub(crate) const EXE: &str = "Trove.exe";
 pub(crate) const MANIFEST: &str = "build-info.json";
 pub(crate) const METADATA: [&str; 3] = [MANIFEST, "SHA256SUMS.txt", "README.txt"];
 
@@ -85,7 +85,11 @@ pub(crate) fn safe_name(name: &str) -> bool {
     }
     matches!(
         name,
-        EXE | "eaclip-cli.exe" | "Start-ClipHostDiagnostics.ps1" | "Start-ClipHostDiagnostics.cmd"
+        EXE | "cliphost-mcp.exe"
+            | "eaclip-cli.exe"
+            | "THIRD-PARTY-LICENSES.txt"
+            | "Start-ClipHostDiagnostics.ps1"
+            | "Start-ClipHostDiagnostics.cmd"
     ) || {
         let n = name.to_ascii_lowercase();
         n == name
@@ -102,7 +106,7 @@ pub(crate) fn validate_manifest(
     expected_version: &str,
     incoming: bool,
 ) -> Result<()> {
-    if info.product != "ClipHost Rust"
+    if !matches!(info.product.as_str(), "Trove" | "ClipHost Rust")
         || info.executable != EXE
         || info.renderer != "gpui"
         || info.profile != "release"
@@ -134,7 +138,10 @@ pub(crate) fn validate_manifest(
             .checked_add(file.size_bytes)
             .ok_or_else(|| invalid("载荷过大"))?;
     }
-    if size > MAX_EXPANDED || !names.contains(EXE) || !names.contains("vcruntime140.dll") {
+    if size > MAX_EXPANDED
+        || !names.contains(&EXE.to_ascii_lowercase())
+        || !names.contains("vcruntime140.dll")
+    {
         return Err(invalid("载荷过大或缺少程序运行文件"));
     }
     let executable = info
@@ -322,6 +329,50 @@ pub(crate) fn validate_installed(executable: &Path, version: &str) -> Result<Man
     Ok(info)
 }
 
+/// Trove zips store the payload either at the archive root or inside a single
+/// `Trove/` folder (older eaclip packages used `ClipHost-Rust/`). Returns the
+/// prefix that every file entry shares, or an empty string for flat archives.
+fn archive_root(zip: &mut zip::ZipArchive<File>) -> Result<&'static str> {
+    const WRAPPERS: [&str; 2] = ["Trove/", "ClipHost-Rust/"];
+    for wrapper in WRAPPERS {
+        let mut matches_wrapper = true;
+        let mut files = 0_usize;
+        for index in 0..zip.len() {
+            let entry = zip.by_index(index)?;
+            let raw = entry.name();
+            if raw == wrapper && entry.is_dir() {
+                continue;
+            }
+            let Some(rest) = raw.strip_prefix(wrapper) else {
+                matches_wrapper = false;
+                break;
+            };
+            if rest.is_empty() || rest.contains(['/', '\\']) {
+                matches_wrapper = false;
+                break;
+            }
+            files += 1;
+        }
+        if matches_wrapper && files > 0 {
+            return Ok(wrapper);
+        }
+    }
+    let mut flat = true;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index)?;
+        let raw = entry.name();
+        if entry.is_dir() || raw.is_empty() || raw.contains(['/', '\\']) {
+            flat = false;
+            break;
+        }
+    }
+    if flat {
+        Ok("")
+    } else {
+        Err(invalid("压缩包根目录不匹配"))
+    }
+}
+
 pub(crate) fn extract_archive(
     archive: &Path,
     destination: &Path,
@@ -335,13 +386,14 @@ pub(crate) fn extract_archive(
     if zip.len() == 0 || zip.len() > 72 {
         return Err(invalid("压缩包条目数量异常"));
     }
+    let root = archive_root(&mut zip)?;
     let mut seen = HashSet::new();
     let mut root_seen = false;
     let mut expanded = 0_u64;
     // Validate every central-directory entry before writing any extracted bytes.
     for index in 0..zip.len() {
         let entry = zip.by_index(index)?;
-        if entry.name() == "ClipHost-Rust/" && entry.is_dir() {
+        if !root.is_empty() && entry.name() == root && entry.is_dir() {
             if root_seen {
                 return Err(invalid("压缩包根目录重复"));
             }
@@ -350,7 +402,7 @@ pub(crate) fn extract_archive(
         }
         let name = entry
             .name()
-            .strip_prefix("ClipHost-Rust/")
+            .strip_prefix(root)
             .ok_or_else(|| invalid("压缩包根目录不匹配"))?;
         if entry.is_dir()
             || (!safe_name(name) && !METADATA.contains(&name))
@@ -372,7 +424,7 @@ pub(crate) fn extract_archive(
         }
     }
     let info: Manifest = {
-        let mut entry = zip.by_name("ClipHost-Rust/build-info.json")?;
+        let mut entry = zip.by_name(&format!("{root}build-info.json"))?;
         if entry.size() > MAX_MANIFEST {
             return Err(invalid("更新包清单过大"));
         }
@@ -395,7 +447,13 @@ pub(crate) fn extract_archive(
         .map(|f| f.name.to_ascii_lowercase())
         .chain(METADATA.iter().map(|n| n.to_ascii_lowercase()))
         .collect();
-    if seen != allowed {
+    if !seen.iter().all(|name| allowed.contains(name))
+        || !seen.contains("build-info.json")
+        || info
+            .files
+            .iter()
+            .any(|file| !seen.contains(&file.name.to_ascii_lowercase()))
+    {
         return Err(invalid("压缩包文件与发布清单不一致"));
     }
     fs::create_dir(destination)?;
@@ -406,8 +464,8 @@ pub(crate) fn extract_archive(
         }
         let name = entry
             .name()
-            .strip_prefix("ClipHost-Rust/")
-            .unwrap()
+            .strip_prefix(root)
+            .ok_or_else(|| invalid("压缩包根目录不匹配"))?
             .to_string();
         let size = entry.size();
         let expected = info

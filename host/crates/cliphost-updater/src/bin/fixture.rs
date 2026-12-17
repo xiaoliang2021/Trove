@@ -51,7 +51,7 @@ fn main() {
                 .get(1)
                 .expect("--check-version requires a version")
                 .clone(),
-            executable: root.join("cliphost-app.exe"),
+            executable: root.join("Trove.exe"),
             data_root: root.join("userdata"),
             api_port: 29065,
             allow_install: false,
