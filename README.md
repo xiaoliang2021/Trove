@@ -2,6 +2,33 @@
 
 Trove 是一款 Windows 桌面工具，把**剪贴板历史、任务提醒、备忘录**三件事合进一个窗口，并加入了 AI 能力，可以被 agent 调用。功能仍在持续开发完善中，欢迎试用与反馈。
 
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/clipboard.png" width="320" alt="Trove 剪贴板历史界面">
+      <p><strong>剪贴板历史</strong>：自动记录最近复制的文本、图片、文件与网址，按时间从新到旧排列。顶部可以按类型筛选或直接搜索，条目上的「＋」菜单可复制、粘贴、置顶、收藏或删除，也能一键存为备忘录或建为任务提醒。</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/tasks.png" width="320" alt="Trove 任务提醒界面">
+      <p><strong>任务提醒</strong>：待办按清单归类管理，每条任务都可以设置截止时间，到期会弹出提醒。勾选即可完成，列表标题栏和底部按钮用于新建任务、展开清单与调整视图。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/memos.png" width="320" alt="Trove 备忘录界面">
+      <p><strong>备忘录</strong>：随手记录想法、保存常用文本与长段落，支持 Markdown、标签、置顶与归档。顶部输入框可直接新建备忘，卡片右侧菜单用于编辑、归档或删除。</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/agent.png" width="100%" alt="Trove AI 代理设置界面">
+      <p><strong>AI 与 Agent 调用</strong>：在「设置 → AI 代理」开启后，随包附带的 <code>cliphost-mcp.exe</code> 会把剪贴板、任务与备忘录通过 MCP 提供给 Claude Desktop、Cursor、Trae/WorkBuddy、Cline 等客户端。界面中可查看并复制访问令牌与完整的 MCP 配置片段，按需授权读取、写入、删除和剪贴板互转；Agent 既能检索数据，也能新建备忘录、清单、任务与剪贴板条目。接入步骤见 <a href="docs/user/agent.md">docs/user/agent.md</a>。</p>
+    </td>
+  </tr>
+</table>
+
+> 截图中的条目为演示数据，仅用于展示界面布局。
+
 ## 来源与致谢
 
 Trove 由开源软件 **eaclip** 二次编译而来，在其基础上继续开发。
