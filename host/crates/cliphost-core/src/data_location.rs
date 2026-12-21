@@ -108,6 +108,33 @@ impl DataLocation {
         Ok(root)
     }
 
+    /// 随程序目录一起移动的数据目录：`<程序包>\app\Trove.exe` 对应 `<程序包>\ClipHost-Data`，
+    /// 可执行文件直接放在目录中时为 `<目录>\ClipHost-Data`。
+    fn portable_root(&self) -> Option<PathBuf> {
+        let program = self.program_directory.as_ref()?;
+        let base = if program
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("app"))
+        {
+            program.parent()?
+        } else {
+            program.as_path()
+        };
+        Some(base.join("ClipHost-Data"))
+    }
+
+    fn normalize_portable_root(&self, root: &Path) -> Result<PathBuf, String> {
+        let root = normalize_absolute(root)?;
+        let physical = physical_path(&root)?;
+        if !AppPaths::from_data_root(root.clone()).is_isolated_from_csharp()
+            || !AppPaths::from_data_root(physical.clone()).is_isolated_from_csharp()
+        {
+            return Err("不能把 Trove 数据目录设为 GPUI BetterClipRs 的数据目录。".into());
+        }
+        Ok(root)
+    }
+
     pub fn resolve(&self) -> Result<PathBuf, String> {
         if let Some(raw) = &self.environment_override {
             return self.normalize_root(Path::new(raw));
@@ -116,6 +143,20 @@ impl DataLocation {
             return Err(format!(
                 "隔离测试必须显式设置 {DATA_ROOT_ENV}，不会探测真实用户数据。"
             ));
+        }
+        // 程序目录旁存在数据目录时优先使用它，保证整个文件夹移动后历史数据仍可读取。
+        if let Some(portable) = self
+            .portable_root()
+            .filter(|root| root.join("userdata.db").is_file())
+        {
+            let root = self.normalize_portable_root(&portable)?;
+            if let Ok(sidecar) = self.sidecar_path() {
+                let _ = crate::config_file::save(
+                    &sidecar,
+                    &json!({"dataRoot":root,"useDefault":false}),
+                );
+            }
+            return Ok(root);
         }
         // An existing but unreadable/invalid pointer must never silently select an empty database.
         if let Some(choice) = self.read_choice()? {

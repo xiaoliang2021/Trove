@@ -260,6 +260,40 @@ fn data_location_rejects_relative_program_and_gpui_paths_before_confirmation() {
 }
 
 #[test]
+fn data_location_prefers_portable_folder_next_to_program_and_replaces_stale_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("Trove").join("app");
+    fs::create_dir_all(&program).unwrap();
+    let portable = dir.path().join("Trove").join("ClipHost-Data");
+    fs::create_dir_all(&portable).unwrap();
+    fs::write(portable.join("userdata.db"), b"existing database").unwrap();
+    let stale = dir.path().join("OldLocation").join("ClipHost-Data");
+    fs::create_dir_all(&stale).unwrap();
+    fs::write(stale.join("userdata.db"), b"new empty database").unwrap();
+    let location = DataLocation {
+        default_root: Some(dir.path().join("default")),
+        program_directory: Some(program.clone()),
+        environment_override: None,
+        legacy_sources: Some(Default::default()),
+        require_explicit_root: false,
+    };
+    location.write_override(Some(&stale)).unwrap();
+    assert_eq!(location.resolve().unwrap(), portable);
+    let saved = fs::read_to_string(location.sidecar_path().unwrap()).unwrap();
+    assert!(saved.replace("\\\\", "\\").contains(&portable.display().to_string()));
+
+    // 可执行文件直接位于程序包目录时同样使用同级的 ClipHost-Data。
+    let direct = DataLocation {
+        program_directory: Some(dir.path().join("flat").join("Trove")),
+        ..location.clone()
+    };
+    let flat_data = dir.path().join("flat").join("ClipHost-Data");
+    fs::create_dir_all(&flat_data).unwrap();
+    fs::write(flat_data.join("userdata.db"), b"existing database").unwrap();
+    assert_eq!(direct.resolve().unwrap(), flat_data);
+}
+
+#[test]
 fn data_location_restart_failure_retains_saved_choice_and_retry_is_explicit() {
     let (dir, _host, location) = fixture();
     let destination = dir.path().join("new-data");
