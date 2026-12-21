@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
@@ -135,6 +135,21 @@ impl AppPaths {
         !lower.ends_with("\\bettercliprs") && !lower.contains("\\bettercliprs\\")
     }
 
+    /// 解析数据库中保存的图片路径：兼容相对 `Image` 目录的写法，以及旧数据目录
+    /// （例如程序目录搬移前）记录下来的绝对路径；只接受当前数据目录 `Image` 下存在的文件。
+    pub fn resolve_managed_image_path(&self, stored: &str) -> Option<PathBuf> {
+        let trimmed = stored.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return None;
+        }
+        let relative = managed_image_relative(Path::new(trimmed))?;
+        let candidate = self.image_library.join(relative);
+        if !self.is_allowed_image_content_file(&candidate) || !candidate.is_file() {
+            return None;
+        }
+        Some(candidate)
+    }
+
     /// C# `ClipImageStorageRoots.IsAllowedImageContentFile`.
     pub fn is_allowed_image_content_file(&self, full_path: &std::path::Path) -> bool {
         if !full_path.is_absolute() {
@@ -208,16 +223,39 @@ pub fn collect_image_path_tokens(value: &serde_json::Value, out: &mut HashSet<St
 
 fn resolve_persisted_image_full_path(path: &str, library_root: &Path) -> Option<PathBuf> {
     let trimmed = path.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
-    let candidate = Path::new(trimmed);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        library_root.join(candidate)
-    };
+    let candidate = managed_image_relative(Path::new(trimmed))?;
+    let joined = library_root.join(candidate);
     Some(std::path::absolute(&joined).unwrap_or(joined))
+}
+
+/// 取保存路径相对 `Image` 库目录的部分：`Temp\a.png` 原样保留；旧数据目录下的绝对路径
+/// `X:\...\Image\Temp\a.png` 截取最后一个 `Image` 目录之后的部分。
+fn managed_image_relative(path: &Path) -> Option<PathBuf> {
+    let components: Vec<_> = path.components().collect();
+    if !path.is_absolute() {
+        let mut out = PathBuf::new();
+        for part in components {
+            match part {
+                Component::Normal(name) => out.push(name),
+                _ => return None,
+            }
+        }
+        return (!out.as_os_str().is_empty()).then_some(out);
+    }
+    let index = components.iter().rposition(
+        |part| matches!(part, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case("Image")),
+    )?;
+    let mut out = PathBuf::new();
+    for part in &components[index + 1..] {
+        match part {
+            Component::Normal(name) => out.push(name),
+            _ => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 fn is_under_directory(file_path: &std::path::Path, directory_path: &std::path::Path) -> bool {
@@ -372,6 +410,30 @@ mod tests {
         let unc = AppPaths::from_data_root(PathBuf::from(r"\\server\share\BetterClipTauri"));
         assert!(unc.is_allowed_image_content_file(Path::new(r"\\?\UNC\server\share\BetterClipTauri\Image\shot.png")));
         assert!(!unc.is_allowed_image_content_file(Path::new(r"\\?\UNC\other\share\BetterClipTauri\Image\shot.png")));
+    }
+
+    #[test]
+    fn managed_image_path_rebases_old_data_roots() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_data_root(dir.path().join("Trove").join("ClipHost-Data"));
+        paths.ensure().unwrap();
+        let file = paths.image_temp.join("shot.png");
+        fs::write(&file, b"img").unwrap();
+        for stored in [
+            "Temp\\shot.png",
+            r"D:\UserData\Desktop\Trove\ClipHost-Data\Image\Temp\shot.png",
+            r"C:\Users\demo\AppData\Local\BetterClip\userdata\Image\Temp\shot.png",
+        ] {
+            assert_eq!(
+                paths.resolve_managed_image_path(stored).as_deref(),
+                Some(file.as_path()),
+                "{stored}"
+            );
+        }
+        assert!(paths.resolve_managed_image_path("Temp\\missing.png").is_none());
+        assert!(paths.resolve_managed_image_path("Temp\\..\\escape.png").is_none());
+        assert!(paths.resolve_managed_image_path("D:\\Other\\Image\\..\\secret.png").is_none());
+        assert!(paths.resolve_managed_image_path("").is_none());
     }
 
     #[test]

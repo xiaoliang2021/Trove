@@ -8012,8 +8012,12 @@ impl HostState {
             (inner.store.clone(), inner.paths.clone())
         };
         let item = store.lock().get_clip(id).map_err(|_| "Not an image.".to_string())?;
-        let path = nonempty_image_path(&item.image_path)?;
-        let allowed = paths.is_allowed_image_content_file(std::path::Path::new(&path));
+        let stored = nonempty_image_path(&item.image_path)?;
+        let resolved = paths
+            .resolve_managed_image_path(&stored)
+            .ok_or_else(|| "Not an image.".to_string())?;
+        let path = resolved.to_string_lossy().into_owned();
+        let allowed = paths.is_allowed_image_content_file(&resolved);
         self.read_managed_image_file(item.kind, &path, allowed)
     }
 
@@ -8023,8 +8027,12 @@ impl HostState {
             (inner.store.clone(), inner.paths.clone())
         };
         let item = store.lock().get_favor(id).map_err(|_| "Not an image.".to_string())?;
-        let path = nonempty_image_path(&item.image_path)?;
-        let allowed = paths.is_allowed_image_content_file(std::path::Path::new(&path));
+        let stored = nonempty_image_path(&item.image_path)?;
+        let resolved = paths
+            .resolve_managed_image_path(&stored)
+            .ok_or_else(|| "Not an image.".to_string())?;
+        let path = resolved.to_string_lossy().into_owned();
+        let allowed = paths.is_allowed_image_content_file(&resolved);
         self.read_managed_image_file(item.kind, &path, allowed)
     }
 
@@ -8041,7 +8049,10 @@ impl HostState {
             let item = store.lock().get_clip(id).map_err(|error| error.to_string())?;
             (item.kind, item.image_path)
         };
-        let file = PathBuf::from(nonempty_image_path(&path)?);
+        let stored = nonempty_image_path(&path)?;
+        let file = paths
+            .resolve_managed_image_path(&stored)
+            .ok_or_else(|| "Not an image.".to_string())?;
         if store.lock().is_core_store() {
             let resolver = crate::storage_core::resources::ResourceResolver::from_data_root(&paths.data_root)?;
             drop(resolver.open_local(&file.to_string_lossy(), crate::storage_core::resources::LocatorBase::Absolute)?);
